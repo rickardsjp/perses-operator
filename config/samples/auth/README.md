@@ -10,11 +10,11 @@ The operator needs to authenticate to the Perses instance it manages in order to
 dashboards, datasources, and other resources. This is configured under `spec.client` on the `Perses`
 CR. Three mechanisms are supported:
 
-| Sample                                              | Mechanism                              | API version |
-|-----------------------------------------------------|----------------------------------------|-------------|
-| `perses.dev_v1alpha1_perses_client_k8s.yaml`        | Kubernetes ServiceAccount bearer token | v1alpha1    |
-| `perses.dev_v1alpha1_perses_client_basic_auth.yaml` | HTTP Basic Auth (username + password)  | v1alpha1    |
-| `perses.dev_v1alpha2_perses_client_oauth.yaml`      | OAuth 2.0 client_credentials flow      | v1alpha2    |
+| Sample                                              | Mechanism                                | API version |
+|-----------------------------------------------------|------------------------------------------|-------------|
+| `perses.dev_v1alpha1_perses_client_k8s.yaml`        | Kubernetes ServiceAccount bearer token   | v1alpha1    |
+| `perses.dev_v1alpha1_perses_client_basic_auth.yaml` | Perses Native Auth (username + password) | v1alpha1    |
+| `perses.dev_v1alpha2_perses_client_oauth.yaml`      | OAuth 2.0 client_credentials flow        | v1alpha2    |
 
 ---
 

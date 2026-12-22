@@ -33,6 +33,7 @@ import (
 
 	v1 "github.com/perses/perses/pkg/client/api/v1"
 	clientConfig "github.com/perses/perses/pkg/client/config"
+	persestransport "github.com/perses/perses/pkg/client/transport"
 	persesapi "github.com/perses/perses/pkg/model/api"
 	"github.com/perses/perses/pkg/model/api/v1/secret"
 	speccommon "github.com/perses/spec/go/common"
@@ -375,18 +376,42 @@ func (f *PersesClientFactoryWithConfig) buildBaseConfig(ctx context.Context, k8s
 	return config, nil
 }
 
+// nativeAuthTransport forwards CloseIdleConnections to the underlying
+// transport. Perses's transport.New returns an unexported RoundTripper without
+// CloseIdleConnections, which would otherwise make cache eviction a no-op.
+type nativeAuthTransport struct {
+	http.RoundTripper
+	base http.RoundTripper
+}
+
+func (t *nativeAuthTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
 func (f *PersesClientFactoryWithConfig) createClientForURL(urlStr string, baseConfig clientConfig.RestConfigClient) (v1.ClientInterface, error) {
 	parsedURL, err := speccommon.ParseURL(urlStr)
 	if err != nil {
 		return nil, err
 	}
 
+	nativeAuth := baseConfig.NativeAuth
 	config := baseConfig
 	config.URL = parsedURL
+	config.NativeAuth = nil
 
 	restClient, err := clientConfig.NewRESTClient(config)
 	if err != nil {
 		return nil, err
+	}
+
+	if nativeAuth != nil {
+		base := restClient.Client.Transport
+		restClient.Client.Transport = &nativeAuthTransport{
+			RoundTripper: persestransport.New(parsedURL, base, *nativeAuth),
+			base:         base,
+		}
 	}
 
 	return v1.NewWithClient(restClient), nil

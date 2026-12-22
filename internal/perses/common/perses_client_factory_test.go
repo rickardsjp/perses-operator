@@ -20,17 +20,22 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"math/big"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/perses/perses/pkg/client/perseshttp"
+	persesapi "github.com/perses/perses/pkg/model/api"
 	"github.com/perses/perses/pkg/model/api/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1282,6 +1287,78 @@ func TestBuildClientWithBasicAuth(t *testing.T) {
 		_, err = factory.buildClient(ctx, reader, pOAuth)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "mutually exclusive")
+	})
+
+	t.Run("logs in via native endpoint, attaches bearer token, and closes idle connections on eviction", func(t *testing.T) {
+		var openConns atomic.Int32
+		var loginCalls atomic.Int32
+		var gotAuthHeader string
+
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/auth/providers/native/login":
+				loginCalls.Add(1)
+				var body persesapi.Auth
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				assert.Equal(t, "admin", body.Login)
+				assert.Equal(t, "native-secret-password", body.Password)
+				_, _ = w.Write([]byte(`{"access_token":"perses-jwt","token_type":"Bearer","expires_in":3600}`))
+			case "/api/v1/projects":
+				gotAuthHeader = r.Header.Get("Authorization")
+				_, _ = w.Write([]byte(`[]`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+			switch state {
+			case http.StateNew:
+				openConns.Add(1)
+			case http.StateClosed, http.StateHijacked:
+				openConns.Add(-1)
+			}
+		}
+		srv.Start()
+		t.Cleanup(srv.Close)
+
+		if flag.Lookup(PersesServerURLFlag) == nil {
+			flag.String(PersesServerURLFlag, "", "The Perses backend server URL")
+		}
+		require.NoError(t, flag.Set(PersesServerURLFlag, srv.URL))
+		t.Cleanup(func() { _ = flag.Set(PersesServerURLFlag, "") })
+
+		perses := persesv1alpha2.Perses{
+			ObjectMeta: metav1.ObjectMeta{Name: "perses", Namespace: "perses-system", Generation: 1},
+			Spec: persesv1alpha2.PersesSpec{
+				Client: &persesv1alpha2.Client{
+					BasicAuth: &persesv1alpha2.BasicAuth{
+						SecretSource: persesv1alpha2.SecretSource{
+							Type:      persesv1alpha2.SecretSourceTypeSecret,
+							Name:      ptr.To("perses-basic-secret"),
+							Namespace: ptr.To("perses-system"),
+						},
+						Username:     "admin",
+						PasswordPath: "password",
+					},
+				},
+			},
+		}
+
+		factory := NewWithConfig()
+		cl, err := factory.CreateClient(ctx, reader, perses)
+		require.NoError(t, err)
+
+		_, err = cl.Project().List("")
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), loginCalls.Load())
+		assert.Equal(t, "Bearer perses-jwt", gotAuthHeader)
+		assert.GreaterOrEqual(t, openConns.Load(), int32(1))
+
+		factory.ForgetInstance("perses-system/perses")
+		require.Eventually(t, func() bool {
+			return openConns.Load() == 0
+		}, time.Second, 10*time.Millisecond, "evicting a nativeAuth client must close its idle TCP connections")
 	})
 }
 
